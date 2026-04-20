@@ -37,6 +37,10 @@ NUMERIC_FEATURES = ["tenure", "monthly_charges", "total_charges",
                     "has_partner", "has_dependents", "contract_months"]
 
 
+# ---------------------------------------------------------------------------
+# Task 1 — Load and split
+# ---------------------------------------------------------------------------
+
 def load_and_split(filepath="data/telecom_churn.csv", random_state=42):
     """Load the Petra Telecom dataset and split 80/20 with stratification.
 
@@ -48,10 +52,15 @@ def load_and_split(filepath="data/telecom_churn.csv", random_state=42):
         Tuple (X_train, X_test, y_train, y_test) where X contains only
         NUMERIC_FEATURES and y is the `churned` column.
     """
-    # TODO: Load the CSV, select NUMERIC_FEATURES into X, use `churned` as y,
-    #       split with test_size=0.2 and stratify=y.
-    pass
+    df = pd.read_csv(filepath)
+    X = df[NUMERIC_FEATURES]
+    y = df["churned"]
+    return train_test_split(X, y, test_size=0.2, stratify=y, random_state=random_state)
 
+
+# ---------------------------------------------------------------------------
+# Task 2 — Decision tree and calibration comparison
+# ---------------------------------------------------------------------------
 
 def build_decision_tree(X_train, y_train, max_depth=5, random_state=42):
     """Train a DecisionTreeClassifier.
@@ -63,8 +72,9 @@ def build_decision_tree(X_train, y_train, max_depth=5, random_state=42):
     Returns:
         Fitted DecisionTreeClassifier.
     """
-    # TODO: Fit a DecisionTreeClassifier with the given max_depth and seed.
-    pass
+    clf = DecisionTreeClassifier(max_depth=max_depth, random_state=random_state)
+    clf.fit(X_train, y_train)
+    return clf
 
 
 def compute_ece(y_true, y_prob, n_bins=10):
@@ -74,9 +84,6 @@ def compute_ece(y_true, y_prob, n_bins=10):
     chunks, and sum the bin-weighted absolute difference between each bin's
     mean predicted probability and its fraction of true positives.
 
-    A perfectly calibrated model has ECE = 0. Higher ECE means predicted
-    probabilities don't correspond to empirical rates.
-
     Args:
         y_true: 1D array-like of true binary labels (0 or 1).
         y_prob: 1D array-like of predicted probabilities for class 1.
@@ -85,114 +92,167 @@ def compute_ece(y_true, y_prob, n_bins=10):
     Returns:
         ECE as a float in [0, 1].
     """
-    # TODO: Sort indices by y_prob ascending; use np.array_split to make
-    #       n_bins equal-size bins; for each bin compute
-    #       (bin_size / total) * abs(mean_prob - fraction_positive); sum.
-    pass
+    y_true = np.array(y_true)
+    y_prob = np.array(y_prob)
+    n = len(y_true)
+
+    # Sort both arrays by predicted probability ascending
+    order = np.argsort(y_prob)
+    y_true_sorted = y_true[order]
+    y_prob_sorted = y_prob[order]
+
+    # Split indices into n_bins equal-count groups
+    bins = np.array_split(np.arange(n), n_bins)
+
+    ece = 0.0
+    for bin_indices in bins:
+        if len(bin_indices) == 0:
+            continue
+        bin_size = len(bin_indices)
+        mean_prob = y_prob_sorted[bin_indices].mean()
+        frac_pos  = y_true_sorted[bin_indices].mean()
+        ece += (bin_size / n) * abs(mean_prob - frac_pos)
+
+    return ece
 
 
 def compare_dt_calibration(X_train, X_test, y_train, y_test):
     """Compare calibration of an unbounded DT vs a depth-5 DT.
 
-    Teaches that pure-leaf trees (unbounded depth) produce extreme
-    probabilities → poor calibration; depth-constrained trees smooth
-    probabilities → better calibration.
-
     Returns:
         Dict with keys 'ece_unbounded' and 'ece_depth_5' (floats in [0, 1]).
     """
-    # TODO: Fit a DecisionTreeClassifier with max_depth=None; compute ECE on
-    #       its test-set predict_proba. Fit another with max_depth=5; same.
-    #       Return both as a dict.
-    pass
+    # Unbounded tree
+    dt_unbounded = build_decision_tree(X_train, y_train, max_depth=None)
+    prob_unbounded = dt_unbounded.predict_proba(X_test)[:, 1]
+    ece_unbounded = compute_ece(y_test, prob_unbounded)
 
+    # Depth-5 tree
+    dt_depth5 = build_decision_tree(X_train, y_train, max_depth=5)
+    prob_depth5 = dt_depth5.predict_proba(X_test)[:, 1]
+    ece_depth5 = compute_ece(y_test, prob_depth5)
+
+    return {"ece_unbounded": ece_unbounded, "ece_depth_5": ece_depth5}
+
+
+# ---------------------------------------------------------------------------
+# Task 3 — Random forest and feature importances
+# ---------------------------------------------------------------------------
 
 def build_random_forest(X_train, y_train, n_estimators=100, max_depth=10,
                         class_weight=None, random_state=42):
     """Train a RandomForestClassifier.
 
     Args:
-        class_weight: None for default, 'balanced' to reweight the loss
-            so minority-class samples count more during training.
+        class_weight: None for default, 'balanced' to reweight the loss.
         random_state: Random seed.
 
     Returns:
         Fitted RandomForestClassifier.
     """
-    # TODO: Fit a RandomForestClassifier with the given parameters.
-    pass
+    rf = RandomForestClassifier(
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        class_weight=class_weight,
+        random_state=random_state,
+        n_jobs=-1,
+    )
+    rf.fit(X_train, y_train)
+    return rf
 
 
 def get_feature_importances(model, feature_names):
     """Return a dict of feature_name -> importance, sorted descending."""
-    # TODO: Zip feature_names with model.feature_importances_, sort by
-    #       importance descending, return as a regular dict.
-    pass
+    pairs = sorted(
+        zip(feature_names, model.feature_importances_),
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    return dict(pairs)
 
+
+# ---------------------------------------------------------------------------
+# Task 4 — class_weight at the default 0.5 threshold
+# ---------------------------------------------------------------------------
 
 def evaluate_recall_at_threshold(model, X_test, y_test, threshold=0.5):
     """Recall for class 1 at a specified decision threshold.
 
-    Standard .predict() uses threshold 0.5. Passing a different threshold
-    lets you observe how recall responds to operating-point choice — which
-    is what `class_weight='balanced'` effectively shifts.
-
     Returns:
         Recall as a float in [0, 1].
     """
-    # TODO: Get predict_proba(X_test)[:, 1], threshold it, compute
-    #       recall_score(y_test, y_pred, zero_division=0).
-    pass
+    y_prob = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
+    return recall_score(y_test, y_pred, zero_division=0)
 
 
 def compute_pr_auc(model, X_test, y_test):
     """PR-AUC (average precision) for the positive class.
 
-    Threshold-independent: measures the model's ability to rank positives
-    above negatives across all thresholds. Unlike recall at a specific
-    threshold, PR-AUC does not change when you apply class_weight='balanced'
-    in a way that merely shifts predicted probabilities uniformly — the
-    ranking is what matters.
-
     Returns:
         Float in [0, 1].
     """
-    # TODO: Get predict_proba(X_test)[:, 1] and call average_precision_score.
-    pass
+    y_prob = model.predict_proba(X_test)[:, 1]
+    return average_precision_score(y_test, y_prob)
 
+
+# ---------------------------------------------------------------------------
+# Task 5 — PR curves and calibration curves
+# ---------------------------------------------------------------------------
 
 def plot_pr_curves(rf_default, rf_balanced, X_test, y_test, output_path):
-    """Plot PR curves for both RF models on the same axes and save as PNG.
+    """Plot PR curves for both RF models on the same axes and save as PNG."""
+    fig, ax = plt.subplots(figsize=(8, 6))
 
-    Args:
-        output_path: Destination path (e.g., 'results/pr_curves.png').
-    """
-    # TODO: Create a matplotlib figure. Use PrecisionRecallDisplay.from_estimator
-    #       for each model on the same axes. Title the plot. Save to
-    #       output_path with plt.savefig. Close the figure.
-    pass
+    PrecisionRecallDisplay.from_estimator(
+        rf_default, X_test, y_test,
+        name="RF Default", ax=ax
+    )
+    PrecisionRecallDisplay.from_estimator(
+        rf_balanced, X_test, y_test,
+        name="RF Balanced", ax=ax
+    )
+
+    ax.set_title("Precision-Recall Curves: Default vs Balanced RF")
+    ax.legend(loc="upper right")
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close(fig)
 
 
 def plot_calibration_curves(rf_default, rf_balanced, X_test, y_test, output_path):
     """Plot calibration curves for both RF models and save as PNG."""
-    # TODO: Create a figure. Use CalibrationDisplay.from_estimator for each
-    #       model on the same axes. Save to output_path. Close the figure.
-    pass
+    fig, ax = plt.subplots(figsize=(8, 6))
 
+    CalibrationDisplay.from_estimator(
+        rf_default, X_test, y_test,
+        n_bins=10, name="RF Default", ax=ax
+    )
+    CalibrationDisplay.from_estimator(
+        rf_balanced, X_test, y_test,
+        n_bins=10, name="RF Balanced", ax=ax
+    )
+
+    ax.set_title("Calibration Curves: Default vs Balanced RF")
+    ax.legend(loc="upper left")
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Task 6 — Tree-vs-linear capability demonstration
+# ---------------------------------------------------------------------------
 
 def build_logistic_regression(X_train_scaled, y_train, random_state=42):
     """Train a LogisticRegression baseline on scaled features.
 
-    Linear models need their inputs on a common scale, otherwise features
-    with larger numeric ranges (total_charges ~ 0-9000) swamp features with
-    smaller ranges (binary indicators at 0/1). Apply StandardScaler to the
-    training features BEFORE calling this function.
-
     Returns:
         Fitted LogisticRegression(max_iter=1000).
     """
-    # TODO: Fit a LogisticRegression(max_iter=1000, random_state=random_state).
-    pass
+    lr = LogisticRegression(max_iter=1000, random_state=random_state)
+    lr.fit(X_train_scaled, y_train)
+    return lr
 
 
 def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test_raw,
@@ -200,37 +260,45 @@ def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test_raw,
                                      min_diff=0.15):
     """Find ONE test sample where RF and LR predicted probabilities differ most.
 
-    The tree-vs-linear capability demonstration. The random forest can
-    capture feature interactions, non-monotonic relationships, and threshold
-    effects that a linear model cannot express with per-feature coefficients.
-    Finding a sample where the two models disagree — and explaining WHY in
-    structural terms — is the lab's evidence that trees have capabilities
-    linear models don't, regardless of aggregate PR-AUC.
-
-    Args:
-        rf_model: Trained RF (takes raw features).
-        lr_model: Trained LR (takes scaled features).
-        X_test_raw: Unscaled test features (what RF consumes).
-        X_test_scaled: Scaled test features (what LR consumes).
-        y_test: True labels for the test set.
-        feature_names: List of feature name strings.
-        min_diff: Minimum probability difference to count as disagreement.
-
     Returns:
-        Dict with keys:
-          - sample_idx (int): test-set row index of the selected sample
-          - feature_values (dict): {name: value} for the sample's features
-          - rf_proba (float): RF's predicted P(churn=1)
-          - lr_proba (float): LR's predicted P(churn=1)
-          - prob_diff (float): |rf_proba - lr_proba|
-          - true_label (int): 0 or 1
+        Dict with keys: sample_idx, feature_values, rf_proba, lr_proba,
+        prob_diff, true_label. Returns None if no sample exceeds min_diff.
     """
-    # TODO: Compute predict_proba(:, 1) for both models on their respective
-    #       X_test inputs. Take absolute difference. Find the sample index
-    #       with the MAXIMUM difference (must be >= min_diff). Return the
-    #       dict with all six fields populated.
-    pass
+    rf_proba = rf_model.predict_proba(X_test_raw)[:, 1]
+    lr_proba = lr_model.predict_proba(X_test_scaled)[:, 1]
 
+    diffs = np.abs(rf_proba - lr_proba)
+    best_idx = int(np.argmax(diffs))
+
+    if diffs[best_idx] < min_diff:
+        return None
+
+    # Convert X_test_raw row to a plain dict regardless of its type
+    X_raw_array = (
+        X_test_raw.values if isinstance(X_test_raw, pd.DataFrame) else X_test_raw
+    )
+    y_test_array = (
+        y_test.values if isinstance(y_test, pd.Series) else np.array(y_test)
+    )
+
+    feature_values = {
+        name: float(X_raw_array[best_idx, i])
+        for i, name in enumerate(feature_names)
+    }
+
+    return {
+        "sample_idx":     best_idx,
+        "feature_values": feature_values,
+        "rf_proba":       float(rf_proba[best_idx]),
+        "lr_proba":       float(lr_proba[best_idx]),
+        "prob_diff":      float(diffs[best_idx]),
+        "true_label":     int(y_test_array[best_idx]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Main orchestration (Tasks 1-6)
+# ---------------------------------------------------------------------------
 
 def main():
     """Orchestrate all 7 lab tasks. Run with: python lab_trees.py"""
@@ -249,7 +317,6 @@ def main():
     if dt is not None:
         print(f"\n--- Decision Tree (max_depth=5) ---")
         print(classification_report(y_test, dt.predict(X_test), zero_division=0))
-        # Plot tree (first 3 levels)
         plt.figure(figsize=(14, 8))
         plot_tree(dt, feature_names=NUMERIC_FEATURES, max_depth=3,
                   filled=True, fontsize=8)
@@ -291,11 +358,12 @@ def main():
         # Task 5: PR curves + calibration curves
         plot_pr_curves(rf, rf_bal, X_test, y_test, "results/pr_curves.png")
         plot_calibration_curves(rf, rf_bal, X_test, y_test, "results/calibration_curves.png")
+        print("\nPlots saved: results/pr_curves.png, results/calibration_curves.png")
 
     # Task 6: Tree-vs-linear disagreement
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
-    X_test_scaled = scaler.transform(X_test)
+    X_test_scaled  = scaler.transform(X_test)
     lr = build_logistic_regression(X_train_scaled, y_train)
     if rf is not None and lr is not None:
         d = find_tree_vs_linear_disagreement(
@@ -306,6 +374,8 @@ def main():
             print(f"  RF P(churn=1)={d['rf_proba']:.3f}  LR P(churn=1)={d['lr_proba']:.3f}")
             print(f"  |diff| = {d['prob_diff']:.3f}   true label = {d['true_label']}")
             print(f"  Feature values: {d['feature_values']}")
+        else:
+            print("\nNo disagreement sample found above min_diff=0.15")
 
 
 if __name__ == "__main__":
